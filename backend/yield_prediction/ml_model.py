@@ -10,6 +10,7 @@ Output: predicted_yield (kg/acre)
 
 import logging
 import os
+from difflib import get_close_matches
 import joblib
 import numpy as np
 from django.conf import settings
@@ -54,6 +55,56 @@ CROP_BASELINES = {
     'Millets': 500, 'Pulses': 300, 'Banana': 17000,
     'Coconut': 4000, 'Turmeric': 2200, 'Tea': 650,
 }
+
+def _normalize_text(value: str) -> str:
+    """Normalize input text for resilient matching."""
+    return " ".join((value or "").strip().lower().replace("_", " ").replace("-", " ").split())
+
+def _resolve_label(user_value: str, choices: dict, field_name: str) -> str:
+    """
+    Resolve a user-provided label to the closest known training label.
+    Uses exact, normalized, and fuzzy matching.
+    """
+    if user_value in choices:
+        return user_value
+
+    normalized_map = {_normalize_text(k): k for k in choices.keys()}
+    norm_value = _normalize_text(user_value)
+    if norm_value in normalized_map:
+        return normalized_map[norm_value]
+
+    aliases = {
+        'crop': {
+            'corn': 'Maize',
+            'paddy': 'Rice',
+            'ground nut': 'Groundnut',
+            'millet': 'Millets',
+            'pulse': 'Pulses',
+        },
+        'soil_type': {
+            'black': 'Black Soil',
+            'red': 'Red Soil',
+            'alluvial': 'Alluvial Soil',
+            'laterite': 'Laterite Soil',
+            'clay': 'Clay Soil',
+            'sandy': 'Sandy Soil',
+            'loamy': 'Loamy Soil',
+            'loam': 'Loamy Soil',
+        },
+    }
+    alias_map = aliases.get(field_name, {})
+    if norm_value in alias_map and alias_map[norm_value] in choices:
+        return alias_map[norm_value]
+
+    matches = get_close_matches(norm_value, normalized_map.keys(), n=1, cutoff=0.72)
+    if matches:
+        matched = normalized_map[matches[0]]
+        logger.info(f"Resolved {field_name} '{user_value}' to '{matched}' via fuzzy match.")
+        return matched
+
+    default_key = next(iter(choices))
+    logger.warning(f"Unknown {field_name} '{user_value}'. Falling back to '{default_key}'.")
+    return default_key
 
 
 def get_yield_model():
@@ -156,10 +207,13 @@ def predict_yield(district: str, soil_type: str, crop: str,
         }
     """
     model, using_mock = get_yield_model()
+    district_key = _resolve_label(district, DISTRICT_ENCODING, 'district')
+    soil_key = _resolve_label(soil_type, SOIL_TYPE_ENCODING, 'soil_type')
+    crop_key = _resolve_label(crop, CROP_ENCODING, 'crop')
 
     if using_mock:
         # Rule-based mock prediction
-        base = CROP_BASELINES.get(crop, 1000)
+        base = CROP_BASELINES.get(crop_key, 1000)
         rainfall_factor = min(rainfall / 70.0, 1.5)
         temp_factor = 1.0 - abs(temperature - 28) * 0.02
         predicted = round(base * rainfall_factor * temp_factor)
@@ -168,13 +222,13 @@ def predict_yield(district: str, soil_type: str, crop: str,
         return {
             'predicted_yield': predicted,
             'unit': 'kg/acre',
-            'risk_level': _classify_risk(predicted, crop),
+            'risk_level': _classify_risk(predicted, crop_key),
         }
 
     # Real model prediction
-    district_enc = DISTRICT_ENCODING.get(district, 0)
-    soil_enc = SOIL_TYPE_ENCODING.get(soil_type, 0)
-    crop_enc = CROP_ENCODING.get(crop, 0)
+    district_enc = DISTRICT_ENCODING[district_key]
+    soil_enc = SOIL_TYPE_ENCODING[soil_key]
+    crop_enc = CROP_ENCODING[crop_key]
 
     features = np.array([[district_enc, soil_enc, crop_enc, rainfall, temperature]])
     predicted = float(model.predict(features)[0])
@@ -183,5 +237,5 @@ def predict_yield(district: str, soil_type: str, crop: str,
     return {
         'predicted_yield': predicted,
         'unit': 'kg/acre',
-        'risk_level': _classify_risk(predicted, crop),
+        'risk_level': _classify_risk(predicted, crop_key),
     }

@@ -149,7 +149,12 @@ const DiseaseDetection = () => {
       });
 
     } catch (err: any) {
-      setError(err.message || 'Failed to analyze image. Please try again.');
+      const message = err?.message || 'Failed to analyze image. Please try again.';
+      if (message.toLowerCase().includes('failed to fetch')) {
+        setError('Cannot reach AI server. Please ensure backend is running on port 8000.');
+      } else {
+        setError(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -253,6 +258,12 @@ const DiseaseDetection = () => {
                       >
                         {loading ? <Loader2 className="animate-spin w-5 h-5" /> : t('predict')}
                       </button>
+                    )}
+                    {error && (
+                      <div className="bg-red-50 text-red-700 px-4 py-3 rounded-xl text-sm font-medium border border-red-100 flex items-start gap-2 text-left">
+                        <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
                     )}
                   </div>
                 )}

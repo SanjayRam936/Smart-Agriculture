@@ -108,6 +108,18 @@ def _format_label(raw_label: str) -> str:
     """Convert 'Tomato___Early_blight' → 'Tomato Early Blight'."""
     return raw_label.replace('___', ' ').replace('_', ' ').title()
 
+def _normalize_crop_name(crop_filter: str | None) -> str:
+    """Normalize user crop filter names to improve matching."""
+    if not crop_filter:
+        return ''
+    norm = crop_filter.strip().lower()
+    aliases = {
+        'maize': 'corn',
+        'bell pepper': 'pepper',
+        'capsicum': 'pepper',
+    }
+    return aliases.get(norm, norm)
+
 
 # ----------------------------------------------------------------------
 # models
@@ -220,22 +232,16 @@ def predict_disease(image_array: np.ndarray, crop_filter: str = None) -> dict:
     model, using_mock = get_disease_model()
 
     if using_mock:
-        # Mock logic (same as before)
-        found = False
-        mock_idx = 29
-        if crop_filter:
-            for i, label in enumerate(CLASS_LABELS):
-                if crop_filter.lower() in label.lower():
-                    mock_idx = i
-                    found = True
-                    break
-        raw_label = CLASS_LABELS[mock_idx]
         return {
-            'success': True,
-            'disease_name': _format_label(raw_label),
-            'confidence': 85.50,
-            'is_healthy': 'healthy' in raw_label.lower(),
-            'raw_label': raw_label,
+            'success': False,
+            'disease_name': "Model Unavailable",
+            'confidence': 0.0,
+            'is_healthy': False,
+            'error': (
+                "Disease model is not available. Install TensorFlow-compatible runtime "
+                "(Python 3.10-3.12) and ensure disease_model.h5 exists."
+            ),
+            'raw_label': 'model_unavailable',
         }
 
     # Real Inference
@@ -262,19 +268,44 @@ def predict_disease(image_array: np.ndarray, crop_filter: str = None) -> dict:
     # 2. Disease Prediction
     try:
         predictions = model.predict(image_array, verbose=0)[0]
+        predictions = np.asarray(predictions, dtype=np.float32).reshape(-1)
+        if predictions.size == 0:
+            raise ValueError("Model returned empty predictions.")
+
+        # Ensure we always work with probabilities.
+        max_val = float(np.max(predictions))
+        min_val = float(np.min(predictions))
+        if min_val < 0.0 or max_val > 1.0:
+            exp_scores = np.exp(predictions - max_val)
+            denom = float(np.sum(exp_scores))
+            predictions = exp_scores / (denom if denom > 0 else 1.0)
         
         # Apply crop filter logic (simplified)
         if crop_filter:
+            normalized_crop = _normalize_crop_name(crop_filter)
             valid_indices = [
                 i for i, label in enumerate(CLASS_LABELS) 
-                if label.lower().startswith(crop_filter.lower()) or 
-                   (crop_filter.lower() == 'corn' and 'corn' in label.lower()) or
-                   (crop_filter.lower() == 'cherry' and 'cherry' in label.lower())
+                if label.lower().startswith(normalized_crop) or 
+                   (normalized_crop == 'corn' and 'corn' in label.lower()) or
+                   (normalized_crop == 'cherry' and 'cherry' in label.lower()) or
+                   (normalized_crop == 'pepper' and 'pepper' in label.lower())
             ]
             if valid_indices:
                 mask = np.zeros_like(predictions)
                 mask[valid_indices] = 1.0
                 predictions = predictions * mask
+                masked_sum = float(np.sum(predictions))
+                if masked_sum > 0:
+                    predictions = predictions / masked_sum
+            else:
+                return {
+                    'success': False,
+                    'disease_name': "Unsupported Crop Filter",
+                    'confidence': 0.0,
+                    'is_healthy': False,
+                    'error': f'Crop "{crop_filter}" is not supported for filtering.',
+                    'raw_label': 'invalid_crop_filter'
+                }
         
         pred_idx = int(np.argmax(predictions))
         confidence = float(np.max(predictions) * 100)

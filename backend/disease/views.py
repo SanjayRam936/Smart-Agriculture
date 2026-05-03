@@ -101,6 +101,17 @@ class DiseasePredictView(APIView):
             crop_filter = request.data.get('crop', None)
 
             result = predict_disease(img_array, crop_filter=crop_filter)
+            if not result.get('success', False):
+                error_payload = {
+                    'success': False,
+                    'error': result.get('error', 'Prediction failed'),
+                    'disease_name': result.get('disease_name', ''),
+                    'confidence': result.get('confidence', 0.0),
+                    'is_healthy': result.get('is_healthy', False),
+                }
+                if 'raw_label' in result:
+                    error_payload['raw_label'] = result['raw_label']
+                return Response(error_payload, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
 
             # Save to Django database if user is authenticated
             user_uid = _get_uid_from_token(request)
